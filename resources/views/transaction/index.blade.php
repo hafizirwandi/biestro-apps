@@ -362,7 +362,7 @@
                         <span class="fw-bold" id="orderTotal">Rp 0</span>
                     </div>
 
-                    <button class="btn btn-primary btn-lg w-100 mt-3" id="pay">Pay Now</button>
+                    <button class="btn btn-primary btn-lg w-100 mt-3" id="pay">Pay Now <small class="opacity-75">(Spasi)</small></button>
                 </div>
 
 
@@ -816,30 +816,46 @@
                 modal.show();
                 return;
             } else {
-                const id = cardEl.dataset.id;
-                const type = cardEl.dataset.type;
-                const price = parseFloat(cardEl.dataset.price); // pastikan angka
-                const name = cardEl.querySelector('.wahana-name')?.textContent.trim() ?? '';
-
-                const existing = orderList.find(item => item.id === id && item.type === type);
-
-                // Contoh: simpan ke selectedTicket
-                selectedTicket = {
-                    id: id,
-                    name: name,
-                    type: type,
-                    price: price
-                };
-                qtyInput.value = existing ? existing.qty : 1;
-                const modal = document.getElementById('ticketQtyModal');
-                const bsModal = new bootstrap.Modal(modal);
-                bsModal.show();
-
+                // Klik berulang di kartu yang sama = tambah qty. Modal Jumlah
+                // baru dibuka setelah kasir berhenti klik selama QTY_CLICK_DELAY.
+                if (pendingCardClick && pendingCardClick.cardEl !== cardEl) {
+                    // Pindah ke kartu lain sebelum modal terbuka: buka dulu kartu sebelumnya.
+                    flushCardClicks();
+                    return;
+                }
+                if (!pendingCardClick) pendingCardClick = { cardEl, count: 0, timer: null };
+                pendingCardClick.count += 1;
+                const badge = cardEl.querySelector('.wahana-number');
+                if (badge) badge.textContent = '+' + pendingCardClick.count;
+                clearTimeout(pendingCardClick.timer);
+                pendingCardClick.timer = setTimeout(flushCardClicks, QTY_CLICK_DELAY);
             }
-
-
-
         })
+
+        const QTY_CLICK_DELAY = 600; // ms
+        let pendingCardClick = null; // { cardEl, count, timer }
+
+        function flushCardClicks() {
+            if (!pendingCardClick) return;
+            const { cardEl, count, timer } = pendingCardClick;
+            clearTimeout(timer);
+            pendingCardClick = null;
+            const badge = cardEl.querySelector('.wahana-number');
+            if (badge) badge.textContent = '';
+
+            const id = cardEl.dataset.id;
+            const type = cardEl.dataset.type;
+            const price = parseFloat(cardEl.dataset.price);
+            const name = cardEl.querySelector('.wahana-name')?.textContent.trim() ?? '';
+            const existing = orderList.find(item => item.id === id && item.type === type);
+
+            selectedTicket = { id, name, type, price };
+            qtyInput.value = (existing ? existing.qty : 0) + count;
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('ticketQtyModal')).show();
+        }
+
+        // Fokus default di tombol Submit supaya kasir cukup tekan Enter.
+        document.getElementById('ticketQtyModal').addEventListener('shown.bs.modal', () => submitBtn.focus());
 
 
         // 2. Submit jumlah tiket
@@ -1180,6 +1196,8 @@
                     const kembalian = jml - totalBayar;
                     document.getElementById("kembalianText").textContent = formatRupiah(kembalian);
                     document.getElementById("kembalianText").classList.remove('text-danger');
+                    // Kembalikan fokus ke input supaya Enter langsung bayar.
+                    amountGivenDisplay?.focus();
                 };
                 cashOptionsDiv.appendChild(btn);
             });
@@ -1194,18 +1212,24 @@
                 alert("Silakan pilih tiket terlebih dahulu sebelum membayar.");
                 return;
             }
-            var type = paymentType.value;
-            checkType(type);
-            const bsModal = new bootstrap.Modal(modalEl);
-            bsModal.show();
+            // Default metode bayar = Cash
+            paymentType.value = 'cash';
+            checkType('cash');
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        });
 
-
+        // Fokus default ke input "Jumlah Uang Diberikan"; Enter di input ini submit form.
+        modalEl.addEventListener('shown.bs.modal', function() {
+            if (paymentType.value === 'cash' && amountGivenDisplay) {
+                amountGivenDisplay.focus();
+                amountGivenDisplay.select();
+            }
         });
 
         paymentType.addEventListener('change', function() {
             const type = this.value;
             checkType(type);
-
+            if (type === 'cash') amountGivenDisplay?.focus();
         });
 
         const noncashMethod = document.getElementById('noncashMethod');
@@ -1335,8 +1359,10 @@
                 if (type === 'cash') {
                     const given = parseFloat(amountGiven.value);
                     const total = parseFloat(paymentTotal.value);
-                    if (given < total) {
+                    // !(given >= total) juga menangkap input kosong (NaN)
+                    if (!(given >= total)) {
                         alert('Uang yang diberikan kurang dari total yang harus dibayar.');
+                        amountGivenDisplay?.focus();
                         return;
                     }
                 }
@@ -1412,6 +1438,50 @@
             });
         })();
 
+        // ─────────────────────────────────────────────────────────────
+        // Shortcut keyboard kasir
+        //   Spasi  → Pay Now (saat tidak ada modal & fokus bukan di input)
+        //   Enter  → Modal Jumlah: Submit
+        //   Enter  → Detail Transaksi: Print Ticket, lalu Enter lagi = Tutup
+        //   (Enter di modal pembayaran = submit form bawaan dari input jumlah uang)
+        // ─────────────────────────────────────────────────────────────
+        let txViewLoading = false;
+        let ticketPrintInProgress = false;
+
+        document.addEventListener('keydown', function(e) {
+            if (e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (window.Swal && Swal.isVisible()) return; // biarkan SweetAlert menangani tombolnya sendiri
+
+            const openModal = document.querySelector('.modal.show');
+
+            if (e.code === 'Space' || e.key === ' ') {
+                if (openModal) return;
+                if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+                e.preventDefault(); // cegah scroll / klik ganda pada tombol yang sedang fokus
+                payBtn.click();
+                return;
+            }
+
+            if (e.key !== 'Enter' || !openModal) return;
+
+            if (openModal.id === 'ticketQtyModal') {
+                e.preventDefault();
+                submitBtn.click();
+                return;
+            }
+
+            if (openModal.id === 'transactionViewModal') {
+                e.preventDefault();
+                if (txViewLoading || ticketPrintInProgress) return;
+                const btnPrint = document.getElementById('btnPrintTicketAll');
+                if (btnPrint && !btnPrint.disabled) {
+                    btnPrint.click();
+                } else {
+                    bootstrap.Modal.getInstance(openModal)?.hide();
+                }
+            }
+        });
+
         function resetPaymentForm() {
             // Metode pembayaran → pilih (blank)
             const payType = document.getElementById('paymentType');
@@ -1459,13 +1529,14 @@
 
         async function openTransactionViewModal(id) {
             const body = document.getElementById('transactionViewBody');
-            const modal = new bootstrap.Modal(document.getElementById('transactionViewModal'));
+            const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('transactionViewModal'));
 
             // Show loading state
             body.innerHTML =
                 '<div class="text-center py-5"><i class="fas fa-spinner fa-spin fa-2x text-primary"></i><p class="mt-2 text-muted">Memuat data transaksi...</p></div>';
             modal.show();
 
+            txViewLoading = true;
             try {
                 const res = await fetch(`{{ url('/transaction/view-partial') }}/${id}`, {
                     headers: {
@@ -1478,6 +1549,8 @@
                 if (typeof updateConnectBtn === 'function') updateConnectBtn();
             } catch (err) {
                 body.innerHTML = `<div class="alert alert-danger">${err.message}</div>`;
+            } finally {
+                txViewLoading = false;
             }
         }
 
@@ -1770,6 +1843,7 @@
             btn.disabled = true;
             btn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i> Mencetak...';
             let permanentlyDisabled = false;
+            ticketPrintInProgress = true;
             try {
                 const connected = await window.BTPrinter.connectOrReconnect();
                 if (!connected) throw new Error('Printer tidak terkoneksi.');
@@ -1862,6 +1936,7 @@
                     buttonsStyling: false,
                 });
             } finally {
+                ticketPrintInProgress = false;
                 if (permanentlyDisabled) {
                     btn.innerHTML = '<i class="fas fa-check me-1"></i> Sudah Dicetak';
                     btn.disabled = true;
