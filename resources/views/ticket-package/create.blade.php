@@ -40,6 +40,7 @@
              <div class="col-md-6">
                  <button class="btn btn-secondary mb-3" id="addWahana">Add Wahana</button>
                  <div id="listWahana" style="padding: 0"></div>
+                 <div class="mt-4">@include('promo._schedule', ['data' => null])</div>
              </div>
          </div>
      </form>

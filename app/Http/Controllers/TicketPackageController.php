@@ -13,8 +13,8 @@ class TicketPackageController extends Controller
 {
     public function index()
     {
-        $data = TicketPackage::all();
-        return view('ticket-package.index', compact('data'));
+        // Daftar paket kini ada di modul Promo
+        return redirect()->route('promo', ['type' => 'package']);
     }
     public function create()
     {
@@ -48,13 +48,14 @@ class TicketPackageController extends Controller
                 'wahana_id.*' => 'required|exists:wahanas,id',
                 'qty' => 'required|array',
                 'qty.*' => 'required|numeric|min:1',
-            ];
+            ] + TicketPackage::scheduleRules();
 
             // Validasi
             $data = $request->validate($rules);
 
             // Buat data tanpa wahana_id dan qty
-            $dataTicket = collect($data)->except(['wahana_id', 'qty'])->toArray();
+            $dataTicket = collect($data)->except(array_merge(['wahana_id', 'qty'], TicketPackage::SCHEDULE_FIELDS))->toArray()
+                + TicketPackage::scheduleAttributes($data);
 
             if ($id !== null) {
                 // Update
@@ -82,7 +83,7 @@ class TicketPackageController extends Controller
             }
 
             DB::commit();
-            return back()->with('success', $msg);
+            return redirect()->route('promo')->with('success', $msg);
         } catch (ValidationException $e) {
             DB::rollback();
             return back()->withErrors($e->validator)->withInput();
@@ -96,7 +97,11 @@ class TicketPackageController extends Controller
     public function destroy(Request $request)
     {
         try {
-            TicketPackage::destroy($request->input('id'));
+            $package = TicketPackage::findOrFail($request->input('id'));
+            if ($package->usedTransactionCount() > 0) {
+                return back()->with('error', 'Paket sudah dipakai transaksi dan tidak bisa dihapus agar laporan tetap utuh. Nonaktifkan saja.');
+            }
+            $package->delete();
             return back()->with('success', 'Ticket Package deleted successfully');
         } catch (\Exception $e) {
 

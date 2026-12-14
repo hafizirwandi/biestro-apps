@@ -14,7 +14,7 @@
     </thead>
     @foreach ($data as $r)
         <tr>
-            <td>{{ isset($r->ticket_id) ? $r->ticket->name : $r->ticketPackage->name }}</td>
+            <td>{{ $r->ticket?->name ?? $r->ticketPackage?->name ?? "(produk dihapus)" }}</td>
             <td>{{ $r->quantity }}</td>
             <td>{{ format_rupiah($r->price_each) }}</td>
             <td>{{ format_rupiah($r->subtotal) }}</td>

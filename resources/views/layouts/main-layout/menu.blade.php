@@ -65,28 +65,20 @@
                   </li>
               @endcan
 
-              @canany(['ticket-list', 'ticket-package-list'])
-                  <li class="menu-item {{ isDropdown(['ticket', 'ticket-package*']) }}">
-                      <a href="javascript:void(0);" class="menu-link menu-toggle">
+              @can('ticket-list')
+                  <li class="menu-item {{ request()->routeIs('ticket*') && !request()->routeIs('ticket-package*') ? 'active' : '' }}">
+                      <a href="{{ route('ticket') }}" class="menu-link">
                           <i class="menu-icon tf-icons ti ti-ticket"></i>
                           <div data-i18n="Ticket">Ticket</div>
                       </a>
-                      <ul class="menu-sub">
-                          @can('ticket-list')
-                              <li class="menu-item {{ request()->routeIs('ticket') ? 'active' : '' }}">
-                                  <a href="{{ route('ticket') }}" class="menu-link">
-                                      <div data-i18n="Ticket">Ticket</div>
-                                  </a>
-                              </li>
-                          @endcan
-                          @can('ticket-package-list')
-                              <li class="menu-item {{ request()->routeIs('ticket-package*') ? 'active' : '' }}">
-                                  <a href="{{ route('ticket-package') }}" class="menu-link">
-                                      <div data-i18n="Ticket Package">Ticket Package</div>
-                                  </a>
-                              </li>
-                          @endcan
-                      </ul>
+                  </li>
+              @endcan
+              @canany(['ticket-package-list', 'free-gift-list'])
+                  <li class="menu-item {{ request()->routeIs('promo*', 'ticket-package*', 'free-gift*') ? 'active' : '' }}">
+                      <a href="{{ route('promo') }}" class="menu-link">
+                          <i class="menu-icon tf-icons ti ti-discount-2"></i>
+                          <div data-i18n="Promo">Promo</div>
+                      </a>
                   </li>
               @endcanany
               @can('counter-list')
@@ -102,14 +94,6 @@
                       <a href="{{ route('transaction') }}" class="menu-link">
                           <i class="menu-icon tf-icons ti ti-shopping-bag"></i>
                           <div data-i18n="POS">POS</div>
-                      </a>
-                  </li>
-              @endcan
-              @can('free-gift-list')
-                  <li class="menu-item {{ request()->routeIs('free-gift*') ? 'active' : '' }}">
-                      <a href="{{ route('free-gift') }}" class="menu-link">
-                          <i class="menu-icon tf-icons ti ti-gift"></i>
-                          <div data-i18n="Free Gift">Free Gift</div>
                       </a>
                   </li>
               @endcan

@@ -16,6 +16,7 @@ use App\Http\Controllers\CounterController;
 use App\Http\Controllers\PermissionController;
 use App\Http\Controllers\FileManagerController;
 use App\Http\Controllers\FreeGiftRuleController;
+use App\Http\Controllers\PromoController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\TicketController;
 use App\Http\Controllers\TicketPackageController;
@@ -199,6 +200,14 @@ Route::middleware('auth:web')->group(function () {
         Route::delete('/delete', [TicketController::class, 'destroy'])
             ->name('ticket.destroy')
             ->middleware('can:ticket-delete');
+    });
+
+    // Modul Promo: Paket Tiket + Free Gift (min. transaksi & beli X gratis Y).
+    // Permission dicek di controller per jenis promo (ticket-package-* / free-gift-*).
+    Route::prefix('promo')->group(function () {
+        Route::get('/', [PromoController::class, 'index'])->name('promo');
+        Route::post('/toggle', [PromoController::class, 'toggle'])->name('promo.toggle');
+        Route::delete('/delete', [PromoController::class, 'destroy'])->name('promo.destroy');
     });
 
     Route::prefix('ticket-package')->group(function () {

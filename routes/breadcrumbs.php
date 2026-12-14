@@ -59,8 +59,13 @@ Breadcrumbs::for('ticket', function (BreadcrumbTrail $trail) {
     $trail->push('Ticket', route('ticket'));
 });
 
+Breadcrumbs::for('promo', function (BreadcrumbTrail $trail) {
+    $trail->push('Promo', route('promo'));
+});
+
 Breadcrumbs::for('ticket-package', function (BreadcrumbTrail $trail) {
-    $trail->push('Ticket Package', route('ticket-package'));
+    $trail->parent('promo');
+    $trail->push('Paket Tiket', route('promo', ['type' => 'package']));
 });
 
 Breadcrumbs::for('ticket-package.create', function (BreadcrumbTrail $trail) {
@@ -74,7 +79,8 @@ Breadcrumbs::for('ticket-package.edit', function (BreadcrumbTrail $trail, $id) {
 });
 
 Breadcrumbs::for('free-gift', function (BreadcrumbTrail $trail) {
-    $trail->push('Free Gift Rule', route('free-gift'));
+    $trail->parent('promo');
+    $trail->push('Free Gift', route('promo'));
 });
 
 Breadcrumbs::for('free-gift.create', function (BreadcrumbTrail $trail) {

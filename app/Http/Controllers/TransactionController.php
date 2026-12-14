@@ -17,6 +17,7 @@ use App\Models\TransactionDetail;
 use Illuminate\Support\Facades\DB;
 use App\Models\DailyTicketSequence;
 use App\Models\TransactionFreeGift;
+use App\Services\FreeGiftCalculator;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Validator;
 use charlieuki\ReceiptPrinter\ReceiptPrinter;
@@ -88,6 +89,8 @@ class TransactionController extends Controller
 
         $ticketPackage = TicketPackage::where('is_active', '1')
             ->get()
+            ->filter(fn($item) => $item->isAvailableAt()) // sesuai jadwal promo
+            ->values()
             ->map(function ($item) {
                 $array = [
                     'type' => 'package',
@@ -110,54 +113,53 @@ class TransactionController extends Controller
 
         return view('transaction.index', compact('combined', 'draft', 'fg', 'shift'));
     }
-    public function checkFree($totalHarga)
+    public function checkFree(Request $request, $totalHarga)
     {
-        $rules = FreeGiftRule::with('wahanas') // relasi ke wahanas
-            ->where('is_active', 1)
-            ->get();
-
-        $result = [];
-        $wahanaFree = [];
-        foreach ($rules as $rule) {
-            if ($totalHarga >= $rule->min_purchase) {
-                // hitung multiple
-                $multiplier = $rule->is_multiple ? floor($totalHarga / $rule->min_purchase) : 1;
-                $gifts = [];
-
-                foreach ($rule->wahanas as $wahana) {
-                    $wahanaId = $wahana->id;
-                    $gifts[] = [
-                        'wahana_id' => $wahana->id,
-                        'wahana' => $wahana->name,
-                        'qty' => $wahana->pivot->qty,
-                    ];
-
-                    if (isset($wahanaFree[$wahanaId])) {
-                        // kalau sudah ada, tambahkan qty
-                        $wahanaFree[$wahanaId]['qty'] += intval($wahana->pivot->qty * $multiplier);
-                    } else {
-                        $wahanaFree[$wahanaId] = [
-                            'wahana_id' => $wahanaId,
-                            'wahana' => $wahana->name,
-                            'qty' => intval($wahana->pivot->qty * $multiplier),
-                        ];
-                    }
-                }
-
-                $result[] = [
-                    'rule_id' => $rule->id,
-                    'rule_name' => $rule->name,
-                    'multiple' => $multiplier,
-                    'gifts' => $gifts,
-                ];
-            }
+        // Kasir mengirim isi keranjang (?cart=[...]) agar promo beli X gratis Y bisa dihitung.
+        // Tanpa cart, tetap hitung rule minimal transaksi dari total saja.
+        $orderList = json_decode($request->query('cart', ''), true);
+        if (!is_array($orderList)) {
+            $orderList = [['id' => 0, 'type' => 'ticket', 'price' => (float) $totalHarga, 'qty' => 1]];
         }
 
-        return response()->json([
-            'total_harga' => $totalHarga,
-            'free_gifts' => $result,
-            'wahana_free' => array_values($wahanaFree),
-        ]);
+        return response()->json(app(FreeGiftCalculator::class)->calculate($orderList));
+    }
+
+    /** Nama paket di order list yang nonaktif / di luar jadwal promo. */
+    private function unavailablePackages(array $orderList): array
+    {
+        $ids = collect($orderList)->where('type', 'package')->pluck('id')->map(fn($id) => (int) $id)->unique();
+        if ($ids->isEmpty()) {
+            return [];
+        }
+
+        return TicketPackage::whereIn('id', $ids)
+            ->get()
+            ->reject(fn($p) => $p->isAvailableAt())
+            ->pluck('name')
+            ->all();
+    }
+
+    /**
+     * Simpan free gift transaksi. Dihitung ulang dari order list di server,
+     * bukan dari data free_rule kiriman browser.
+     */
+    private function saveFreeGifts(Transaction $transaction, array $orderList): void
+    {
+        $calc = app(FreeGiftCalculator::class)->calculate($orderList);
+
+        foreach ($calc['free_gifts'] as $item) {
+            $isBuyGet = ($item['type'] ?? null) === FreeGiftRule::TYPE_BUY_GET;
+            TransactionFreeGift::create([
+                'transaction_id' => $transaction->id,
+                'free_gift_rule_id' => $item['rule_id'],
+                'ticket_id' => $isBuyGet && $item['item_type'] === 'ticket' ? $item['item_id'] : null,
+                'ticket_package_id' => $isBuyGet && $item['item_type'] === 'package' ? $item['item_id'] : null,
+                'quantity' => $item['multiple'],
+                'is_claim' => true,
+                'claimed_at' => now(),
+            ]);
+        }
     }
     public function getDetail($id)
     {
@@ -224,10 +226,21 @@ class TransactionController extends Controller
         }
 
         $orderList = json_decode($request->order_list, true);
-        $freeRule = json_decode($request->free_rule, true);
 
         if (!is_array($orderList) || count($orderList) === 0) {
             return back()->with('error', 'Daftar order kosong.');
+        }
+
+        // Paket promo harus masih berlaku saat dibayar (halaman POS bisa terbuka lama)
+        if ($request->input('draft') != 'true') {
+            $expired = $this->unavailablePackages($orderList);
+            if ($expired) {
+                $msg = 'Promo paket sudah tidak berlaku: ' . implode(', ', $expired) . '. Hapus dari keranjang lalu muat ulang halaman.';
+                if ($request->ajax() || $request->wantsJson()) {
+                    return response()->json(['status' => 'error', 'message' => $msg], 422);
+                }
+                return back()->with('error', $msg);
+            }
         }
 
         // --- LAPIS 2: Backend Atomic Lock ---
@@ -284,15 +297,7 @@ class TransactionController extends Controller
                 ]);
             }
 
-            foreach ($freeRule as $item) {
-                TransactionFreeGift::create([
-                    'transaction_id' => $transaction->id,
-                    'free_gift_rule_id' => $item['rule_id'],
-                    'quantity' => $item['multiple'],
-                    'is_claim' => true,
-                    'claimed_at' => now(),
-                ]);
-            }
+            $this->saveFreeGifts($transaction, $orderList);
             DB::commit();
             $lock->release(); // Lepaskan lock jika berhasil
 
@@ -445,6 +450,47 @@ class TransactionController extends Controller
         // dd($transaction->freeGifts);
 
         foreach ($transaction->freeGifts as $fg) {
+            // Beli X gratis Y: tiket gratis = produk yang sama dengan yang dibeli
+            if ($fg->ticket_id) {
+                $freeTicket = Ticket::find($fg->ticket_id);
+                if (!$freeTicket) {
+                    continue;
+                }
+                for ($k = 0; $k < $fg->quantity; $k++) {
+                    IssuedTicket::create([
+                        'transaction_id' => $transaction->id,
+                        'free_gift_rule_id' => $fg->free_gift_rule_id,
+                        'ticket_id' => $freeTicket->id,
+                        'wahana_id' => $freeTicket->wahana_id,
+                        'ticket_code' => $this->generateUniqueTicketCode($freeTicket->wahana_id),
+                    ]);
+                }
+                continue;
+            }
+
+            if ($fg->ticket_package_id) {
+                $freePackage = TicketPackage::with('wahanas')->find($fg->ticket_package_id);
+                if (!$freePackage) {
+                    continue;
+                }
+                foreach ($freePackage->wahanas as $wahana) {
+                    $totalTickets = $fg->quantity * $wahana->pivot->qty;
+                    for ($k = 0; $k < $totalTickets; $k++) {
+                        IssuedTicket::create([
+                            'transaction_id' => $transaction->id,
+                            'free_gift_rule_id' => $fg->free_gift_rule_id,
+                            'ticket_package_id' => $freePackage->id,
+                            'wahana_id' => $wahana->id,
+                            'ticket_code' => $this->generateUniqueTicketCode($wahana->id),
+                        ]);
+                    }
+                }
+                continue;
+            }
+
+            if (!$fg->freeGiftRule) {
+                continue;
+            }
             $wahanas = $fg->freeGiftRule->wahanas;
             foreach ($wahanas as $r) {
                 $totalTickets = $fg->quantity * $r->pivot->qty;
@@ -980,7 +1026,6 @@ class TransactionController extends Controller
         }
 
         $orderList = json_decode($request->order_list, true);
-        $freeRule = json_decode($request->free_rule ?? '[]', true) ?? [];
 
         if (!is_array($orderList) || count($orderList) === 0) {
             return response()->json(['status' => 'error', 'message' => 'Order list kosong.'], 422);
@@ -1020,15 +1065,7 @@ class TransactionController extends Controller
                 ]);
             }
 
-            foreach ($freeRule as $item) {
-                TransactionFreeGift::create([
-                    'transaction_id' => $transaction->id,
-                    'free_gift_rule_id' => $item['rule_id'],
-                    'quantity' => $item['multiple'],
-                    'is_claim' => true,
-                    'claimed_at' => now(),
-                ]);
-            }
+            $this->saveFreeGifts($transaction, $orderList);
 
             DB::commit();
             return response()->json(['status' => 'ok', 'id' => $transaction->id, 'message' => 'Draft tersimpan.']);

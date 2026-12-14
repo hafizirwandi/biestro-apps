@@ -11,6 +11,8 @@ class TransactionFreeGift extends Model
     protected $fillable = [
         'transaction_id',
         'free_gift_rule_id',
+        'ticket_id',
+        'ticket_package_id',
         'quantity',
         'is_claim',
         'claimed_at'
@@ -26,6 +28,17 @@ class TransactionFreeGift extends Model
     {
         return $this->belongsTo(FreeGiftRule::class);
     }
+    /** Produk gratis untuk rule beli X gratis Y. */
+    public function ticket()
+    {
+        return $this->belongsTo(Ticket::class);
+    }
+
+    public function ticketPackage()
+    {
+        return $this->belongsTo(TicketPackage::class);
+    }
+
     public function issuedTickets()
     {
         return $this->hasMany(IssuedTicket::class);

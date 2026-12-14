@@ -179,10 +179,25 @@
                         x{{ $r->quantity }}
                     </div>
 
-                    @php
-                        $wahanas = $r->freeGiftRule?->wahanas;
-
-                    @endphp
+                @php
+                    // Beli X gratis Y: tampilkan produk gratisnya, bukan daftar wahana rule
+                    $freeProduct = $r->ticket ?? $r->ticketPackage;
+                    $wahanas = $freeProduct ? collect() : $r->freeGiftRule?->wahanas ?? collect();
+                @endphp
+                @if ($freeProduct)
+                    <div class="cart-list px-3">
+                        <div
+                            class="cart-item d-flex justify-content-between align-items-center flex-wrap py-2 border-bottom order-item">
+                            <div class="flex-grow-1">
+                                <div class="fw-bold">{{ $freeProduct->name }}</div>
+                                <div class="text-muted small">x{{ $r->quantity }}</div>
+                            </div>
+                            <div class="text-end">
+                                <div class="fw-bold">Free</div>
+                            </div>
+                        </div>
+                    </div>
+                @endif
                     @foreach ($wahanas as $w)
                         <div class="cart-list px-3">
                             <div

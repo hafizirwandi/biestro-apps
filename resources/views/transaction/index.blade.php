@@ -606,7 +606,15 @@
             }, 0);
 
 
-            fetch(`/transaction/check-free/${totalHarga}`)
+            // Kirim isi keranjang agar promo beli X gratis Y (produk sama) ikut dihitung
+            const cart = orderList.map(item => ({
+                id: item.id,
+                type: item.type,
+                price: item.price,
+                qty: item.qty
+            }));
+
+            fetch(`/transaction/check-free/${totalHarga}?cart=${encodeURIComponent(JSON.stringify(cart))}`)
                 .then(response => {
                     if (!response.ok) throw new Error("Gagal fetch data");
                     return response.json();
@@ -704,7 +712,9 @@
             //         ""; // kalau kosong, return string kosong
 
 
-            const giftList = r.gifts && r.gifts.length > 0 ?
+            const giftList = r.type === 'buy_get' && r.gifts && r.gifts.length > 0 ?
+                `<div class="kp-voucher-list"> Gratis: ${r.gifts.map(i => `${i.wahana} x${i.qty}`).join(" | ")} </div>` :
+                r.gifts && r.gifts.length > 0 ?
                 `<div class="kp-voucher-list"> ${r.gifts.map(i => `${i.wahana} @${i.qty}`).join(" | ")} </div>` :
                 `<div class="kp-voucher-list">-</div>`; // fallback kalau kosong
 

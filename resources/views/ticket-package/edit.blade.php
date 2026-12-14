@@ -57,6 +57,7 @@
                         </div>
                     @endforeach --}}
                 </div>
+                <div class="mt-4">@include('promo._schedule')</div>
             </div>
         </div>
     </form>
