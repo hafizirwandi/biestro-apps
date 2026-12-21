@@ -257,7 +257,7 @@
 @endsection
 
 @section('script')
-    <script src="{{ asset('js/bluetooth-printer.js') }}"></script>
+    <script src="{{ asset('js/bluetooth-printer.js') }}?v={{ filemtime(public_path('js/bluetooth-printer.js')) }}"></script>
     <script>
         // Shift data for printing
         @php
@@ -290,7 +290,7 @@
                 // Status bridge dipantau otomatis di background (BTPrinter.startBridgeMonitor)
                 const ok = window.BTPrinter?.bridgeStatus === 'ok';
                 dot.classList.toggle('connected', ok);
-                status.textContent = window.BTPrinter?.bridgeLabel() ?? 'Printer Siap';
+                status.textContent = window.BTPrinter?.bridgeLabel?.() ?? 'Printer Siap';
                 status.classList.toggle('text-success', ok);
                 status.classList.toggle('text-muted', !ok);
                 btn.style.display = 'none';

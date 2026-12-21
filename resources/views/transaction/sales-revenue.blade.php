@@ -275,7 +275,7 @@
 @endsection
 
 @section('script')
-    <script src="{{ asset('js/bluetooth-printer.js') }}"></script>
+    <script src="{{ asset('js/bluetooth-printer.js') }}?v={{ filemtime(public_path('js/bluetooth-printer.js')) }}"></script>
     <script>
         // ── DataTable ─────────────────────────────────────────────────
         document.addEventListener("DOMContentLoaded", function() {
@@ -302,7 +302,7 @@
                     btn.classList.toggle('btn-outline-success', ok);
                     btn.classList.toggle('connected', ok);
                     if (dot) dot.classList.toggle('connected', ok);
-                    if (label) label.textContent = window.BTPrinter?.bridgeLabel() ?? 'Printer Siap';
+                    if (label) label.textContent = window.BTPrinter?.bridgeLabel?.() ?? 'Printer Siap';
                 } else if (window.BTPrinter?.isConnected) {
                     btn.classList.remove('btn-outline-secondary');
                     btn.classList.add('btn-outline-success', 'connected');
