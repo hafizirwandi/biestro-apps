@@ -192,6 +192,10 @@ public class PrintBridge {
             ex.getResponseHeaders().add("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
             ex.getResponseHeaders().add("Access-Control-Allow-Headers", "Content-Type");
             ex.getResponseHeaders().add("Access-Control-Max-Age", "86400");
+            // Chrome (Private Network Access): halaman dari IP LAN yang memanggil
+            // 127.0.0.1 wajib mendapat izin ini di preflight, kalau tidak request
+            // bisa diblokir browser.
+            ex.getResponseHeaders().add("Access-Control-Allow-Private-Network", "true");
             if ("OPTIONS".equals(ex.getRequestMethod())) {
                 ex.sendResponseHeaders(204, -1);
                 return;

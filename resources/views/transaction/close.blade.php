@@ -287,11 +287,12 @@
             const btn = document.getElementById('btnPairPrinter');
 
             if (window.PRINT_MODE === 'bridge') {
-                // Print Bridge doesn't need pairing — printer readiness is
-                // checked at actual print time (connectOrReconnect -> /health).
-                dot.classList.add('connected');
-                status.textContent = 'Print Bridge aktif ✓';
-                status.classList.replace('text-muted', 'text-success');
+                // Status bridge dipantau otomatis di background (BTPrinter.startBridgeMonitor)
+                const ok = window.BTPrinter?.bridgeStatus === 'ok';
+                dot.classList.toggle('connected', ok);
+                status.textContent = window.BTPrinter?.bridgeLabel() ?? 'Printer Siap';
+                status.classList.toggle('text-success', ok);
+                status.classList.toggle('text-muted', !ok);
                 btn.style.display = 'none';
                 return;
             }

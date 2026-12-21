@@ -26,5 +26,18 @@ class Handler extends ExceptionHandler
         $this->reportable(function (Throwable $e) {
             //
         });
+
+        // Token CSRF basi pada form biasa (non-AJAX): kembali ke halaman sebelumnya
+        // dengan pesan yang jelas, bukan halaman error "419 Page Expired".
+        // Request AJAX ditangani otomatis oleh CSRF guard di script.blade.php.
+        $this->renderable(function (\Symfony\Component\HttpKernel\Exception\HttpException $e, $request) {
+            if ($e->getStatusCode() !== 419 || $request->expectsJson()) {
+                return null;
+            }
+
+            return redirect()->back()
+                ->withInput($request->except(['_token', 'password', 'password_confirmation']))
+                ->with('error', 'Sesi halaman sudah kedaluwarsa. Silakan ulangi sekali lagi.');
+        });
     }
 }

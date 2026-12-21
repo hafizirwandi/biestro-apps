@@ -39,6 +39,15 @@ use App\Http\Controllers\PlaygroundController;
 
 Route::get('/login', [AuthController::class, 'loginFormAdmin'])->name('login');
 Route::post('/auth', [AuthController::class, 'auth'])->name('auth');
+
+// Token CSRF terbaru untuk halaman yang terbuka lama (lihat script.blade.php).
+// Sengaja di luar middleware auth: kalau session sudah habis, request ini
+// membuat session baru (login dipulihkan lewat cookie "remember me").
+Route::get('/csrf-token', function () {
+    return response()
+        ->json(['token' => csrf_token()])
+        ->header('Cache-Control', 'no-store');
+})->name('csrf-token');
 Route::get('/logout', [AuthController::class, 'logout'])->name('logout');
 
 Route::get('/', function () {

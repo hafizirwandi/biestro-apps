@@ -1,6 +1,96 @@
  <script>
-     window.PRINT_MODE = @json(setting('print_mode') ?? 'bluetooth');
+     // Semua cetak (tiket/struk/rekap shift) lewat Print Bridge di komputer kasir.
+     window.PRINT_MODE = 'bridge';
      window.PRINT_BRIDGE_URL = @json(setting('print_bridge_url') ?: 'http://127.0.0.1:9100');
+
+     // ── CSRF guard ─────────────────────────────────────────────────────
+     // Halaman kasir sering terbuka berjam-jam. Saat session habis, token CSRF
+     // di halaman jadi basi → "CSRF token mismatch" waktu Pay/Simpan.
+     // 1) Token diperbarui berkala (sekaligus menjaga session tetap hidup).
+     // 2) Setiap POST/PUT/DELETE ke server ini selalu memakai token terbaru,
+     //    dan jika tetap 419, token diambil ulang lalu request diulang sekali
+     //    (aman: request 419 ditolak sebelum diproses, tidak ada data dobel).
+     (function() {
+         let token = @json(csrf_token());
+         const tokenUrl = @json(route('csrf-token'));
+         const nativeFetch = window.fetch.bind(window);
+
+         function applyToken(t) {
+             token = t;
+             window.CSRF_TOKEN = t;
+             document.querySelectorAll('meta[name="csrf-token"]').forEach(m => m.setAttribute('content', t));
+             document.querySelectorAll('input[name="_token"]').forEach(i => i.value = t);
+         }
+
+         async function refreshCsrfToken() {
+             const res = await nativeFetch(tokenUrl, {
+                 credentials: 'same-origin',
+                 cache: 'no-store',
+                 headers: { 'Accept': 'application/json' }
+             });
+             if (!res.ok) throw new Error('Gagal memperbarui token (' + res.status + ')');
+             const data = await res.json();
+             applyToken(data.token);
+             return data.token;
+         }
+         window.refreshCsrfToken = refreshCsrfToken;
+         window.getCsrfToken = () => token;
+
+         function isSameOrigin(input) {
+             try {
+                 const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+                 return url.origin === location.origin;
+             } catch (_) {
+                 return false;
+             }
+         }
+
+         function withFreshToken(input, init) {
+             const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+             headers.set('X-CSRF-TOKEN', token);
+             let body = init.body;
+             // Laravel memprioritaskan _token di body daripada header → ganti juga
+             if (body instanceof FormData || body instanceof URLSearchParams) {
+                 if (body.has('_token')) body.set('_token', token);
+             } else if (typeof body === 'string' && body.indexOf('"_token"') !== -1) {
+                 try {
+                     const json = JSON.parse(body);
+                     if (json && typeof json === 'object' && '_token' in json) {
+                         json._token = token;
+                         body = JSON.stringify(json);
+                     }
+                 } catch (_) {}
+             }
+             return Object.assign({}, init, { headers, body });
+         }
+
+         window.fetch = async function(input, init) {
+             init = init || {};
+             const method = String(init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+             if (['GET', 'HEAD', 'OPTIONS'].includes(method) || !isSameOrigin(input)) {
+                 return nativeFetch(input, init);
+             }
+             let res = await nativeFetch(input, withFreshToken(input, init));
+             if (res.status === 419) {
+                 try {
+                     await refreshCsrfToken();
+                     res = await nativeFetch(input, withFreshToken(input, init));
+                 } catch (_) {}
+             }
+             return res;
+         };
+
+         // Form biasa (non-AJAX): pastikan _token terbaru sebelum submit
+         document.addEventListener('submit', e => {
+             const input = e.target.querySelector && e.target.querySelector('input[name="_token"]');
+             if (input) input.value = token;
+         }, true);
+
+         setInterval(() => refreshCsrfToken().catch(() => {}), 10 * 60 * 1000);
+         document.addEventListener('visibilitychange', () => {
+             if (document.visibilityState === 'visible') refreshCsrfToken().catch(() => {});
+         });
+     })();
  </script>
 
  <!-- Core JS -->

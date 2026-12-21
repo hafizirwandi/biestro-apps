@@ -199,17 +199,84 @@ window.BTPrinter = {
     },
 
     // ── Print Bridge mode: check the local HTTP bridge instead of BLE ──────
-    async _bridgeHealthCheck(logFn) {
+    // bridgeStatus: 'checking' | 'ok' | 'down'. Dipantau otomatis di background
+    // (lihat startBridgeMonitor) supaya kasir tidak perlu connect manual
+    // setiap kali halaman di-reload.
+    bridgeStatus: 'checking',
+    _lastBridgeOk: 0,
+    _bridgeCheckPromise: null,
+
+    _setBridgeStatus(status) {
+        const changed = this.bridgeStatus !== status;
+        this.bridgeStatus = status;
+        this.isConnected = status === 'ok';
+        this.deviceName = status === 'ok' ? 'Print Bridge' : '';
+        if (status === 'ok') this._lastBridgeOk = Date.now();
+        if (changed || status === 'ok') {
+            document.dispatchEvent(new CustomEvent(status === 'ok' ? 'btPrinterConnected' : 'btPrinterDisconnected'));
+        }
+    },
+
+    // Satu kali cek /health. Timeout cukup longgar: di Windows, bridge melakukan
+    // lookup daftar printer saat /health sehingga respons pertama bisa lambat.
+    async _bridgePing(timeoutMs = 5000) {
+        const baseUrl = window.PRINT_BRIDGE_URL || 'http://127.0.0.1:9100';
+        const res = await fetch(`${baseUrl}/health`, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return true;
+    },
+
+    async _bridgeHealthCheck(logFn, maxAttempts = 3) {
         const log = logFn || (() => {});
         const baseUrl = window.PRINT_BRIDGE_URL || 'http://127.0.0.1:9100';
-        try {
-            const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(3000) });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            log('🖨️ Print Bridge terdeteksi.', 'info');
-            return true;
-        } catch (e) {
+
+        // Gabungkan pengecekan yang berjalan bersamaan (monitor + klik cetak)
+        if (this._bridgeCheckPromise) return this._bridgeCheckPromise;
+
+        this._bridgeCheckPromise = (async () => {
+            if (this.bridgeStatus !== 'ok') this._setBridgeStatus('checking');
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+                try {
+                    if (attempt > 1) await new Promise(r => setTimeout(r, 500 * (attempt - 1)));
+                    await this._bridgePing();
+                    this._setBridgeStatus('ok');
+                    log('🖨️ Print Bridge terdeteksi.', 'info');
+                    return true;
+                } catch (_) {}
+            }
+            this._setBridgeStatus('down');
             throw new Error(`Print Bridge tidak terdeteksi di ${baseUrl}. Pastikan aplikasi Print Bridge (run.bat) sedang berjalan di komputer ini.`);
+        })();
+
+        try {
+            return await this._bridgeCheckPromise;
+        } finally {
+            this._bridgeCheckPromise = null;
         }
+    },
+
+    // Teks status untuk tombol printer di halaman (mode bridge)
+    bridgeLabel() {
+        return { ok: 'Printer Siap', checking: 'Mengecek printer...', down: 'Bridge Tidak Aktif' }[this.bridgeStatus] || 'Mengecek printer...';
+    },
+
+    // Pantau bridge otomatis: cek saat halaman dibuka, berkala, dan saat tab
+    // kembali aktif / jaringan kembali. Dipanggil otomatis di mode bridge.
+    _bridgeMonitorStarted: false,
+    startBridgeMonitor(intervalMs = 15000) {
+        if (this._bridgeMonitorStarted) return;
+        this._bridgeMonitorStarted = true;
+
+        const check = () => this._bridgeHealthCheck(null, 2).catch(() => {});
+        check();
+        setInterval(() => {
+            if (document.visibilityState === 'visible') check();
+        }, intervalMs);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') check();
+        });
+        window.addEventListener('focus', check);
+        window.addEventListener('online', check);
     },
 
     async _sendViaBridge(bytes, logFn) {
@@ -222,11 +289,20 @@ window.BTPrinter = {
                 body: bytes,
             });
             if (!res.ok) {
+                // Bridge hidup tapi printer bermasalah (mis. printer tidak ditemukan)
+                this._setBridgeStatus('ok');
                 const errBody = await res.json().catch(() => null);
                 throw new Error(errBody?.message || `Print Bridge gagal (HTTP ${res.status})`);
             }
+            this._setBridgeStatus('ok');
             return true;
         } catch (e) {
+            // Gagal terhubung sama sekali → tandai bridge mati, monitor akan
+            // mendeteksi otomatis begitu bridge jalan lagi.
+            if (e instanceof TypeError) {
+                this._setBridgeStatus('down');
+                e = new Error(`Print Bridge tidak terdeteksi di ${baseUrl}. Pastikan aplikasi Print Bridge (run.bat) sedang berjalan di komputer ini.`);
+            }
             log(`❌ Print via bridge gagal: ${e.message}`, 'error');
             throw e;
         }
@@ -237,7 +313,11 @@ window.BTPrinter = {
     async connectOrReconnect(logFn) {
         const log = logFn || (() => {});
 
-        if (window.PRINT_MODE === 'bridge') return await this._bridgeHealthCheck(logFn);
+        if (window.PRINT_MODE === 'bridge') {
+            // Baru saja terverifikasi oleh monitor → langsung cetak tanpa cek ulang
+            if (this.bridgeStatus === 'ok' && Date.now() - this._lastBridgeOk < 30000) return true;
+            return await this._bridgeHealthCheck(logFn);
+        }
 
         // Already connected — nothing to do
         if (this.isConnected && this.characteristic) return true;
@@ -288,7 +368,10 @@ window.BTPrinter = {
     async autoReconnect(logFn) {
         const log = logFn || (() => {});
 
-        if (window.PRINT_MODE === 'bridge') return false; // no BLE device to reconnect to
+        if (window.PRINT_MODE === 'bridge') {
+            this.startBridgeMonitor();
+            return await this._bridgeHealthCheck(logFn).catch(() => false);
+        }
 
         if (!localStorage.getItem('btPrinterConnected')) return false;
         if (!navigator.bluetooth) return false;
@@ -536,3 +619,14 @@ window.BTPrinter = {
 
 // Pages should call window.BTPrinter.autoReconnect() explicitly
 // after registering their 'btPrinterConnected' event listeners.
+
+// Mode bridge: mulai pantau otomatis begitu halaman siap, tanpa perlu klik
+// "Connect Printer". Halaman yang listen 'btPrinterConnected' / 'btPrinterDisconnected'
+// akan ikut memperbarui tampilan tombolnya.
+(function () {
+    const start = () => {
+        if (window.PRINT_MODE === 'bridge') window.BTPrinter.startBridgeMonitor();
+    };
+    if (document.readyState === 'complete') setTimeout(start, 0);
+    else window.addEventListener('load', start);
+})();

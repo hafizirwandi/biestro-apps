@@ -190,33 +190,6 @@ function setting_field()
             'mod' => 'setting',
         ],
         [
-            'label' => 'Connector Type',
-            'type' => 'select',
-            'options' => [
-                'windows' => 'Windows',
-                'cups' => 'Mac and Linux',
-                'netword' => 'Network',
-            ],
-            'name' => 'connector_type',
-            'mod' => 'printer configuration',
-        ],
-        [
-            'label' => 'Connector Descriptor',
-            'type' => 'text',
-            'name' => 'connector_descriptor',
-            'mod' => 'printer configuration',
-        ],
-        [
-            'label' => 'Print Mode (Tiket/Struk/Rekap Shift)',
-            'type' => 'select',
-            'options' => [
-                'bluetooth' => 'Bluetooth (Web Bluetooth langsung ke printer)',
-                'bridge' => 'Print Bridge (aplikasi lokal di komputer kasir)',
-            ],
-            'name' => 'print_mode',
-            'mod' => 'printer configuration',
-        ],
-        [
             'label' => 'Print Bridge URL',
             'type' => 'text',
             'name' => 'print_bridge_url',

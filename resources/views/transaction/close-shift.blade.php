@@ -203,12 +203,12 @@
                     btn.classList.remove('btn-outline-secondary');
                     btn.classList.add('btn-outline-success', 'connected');
                     if (dot) dot.classList.add('connected');
-                    if (label) label.textContent = 'Printer Connected ✓';
+                    if (label) label.textContent = window.PRINT_MODE === 'bridge' ? window.BTPrinter.bridgeLabel() : 'Printer Connected ✓';
                 } else {
                     btn.classList.remove('btn-outline-success', 'connected');
                     btn.classList.add('btn-outline-secondary');
                     if (dot) dot.classList.remove('connected');
-                    if (label) label.textContent = 'Connect Printer';
+                    if (label) label.textContent = window.PRINT_MODE === 'bridge' ? (window.BTPrinter?.bridgeLabel() ?? 'Connect Printer') : 'Connect Printer';
                 }
             });
         }
