@@ -18,7 +18,8 @@ use Illuminate\Support\Facades\DB;
 use App\Models\DailyTicketSequence;
 use App\Models\TransactionFreeGift;
 use App\Services\FreeGiftCalculator;
-use Illuminate\Support\Facades\Session;
+use App\Exceptions\PosShiftException;
+use App\Http\Middleware\IdentifyPosDevice;
 use Illuminate\Support\Facades\Validator;
 use charlieuki\ReceiptPrinter\ReceiptPrinter;
 use Illuminate\Validation\ValidationException;
@@ -27,21 +28,82 @@ use Illuminate\Support\Facades\Cache;
 
 class TransactionController extends Controller
 {
+    /**
+     * Shift hari ini milik kasir yang login. Selalu dibaca dari database, bukan
+     * session: login ulang mengosongkan session sehingga transaksi tersimpan tanpa shift.
+     */
+    private function todayShift(): ?CashierShift
+    {
+        return CashierShift::where('user_id', auth()->id())
+            ->whereDate('opened_at', Carbon::today())
+            ->latest()
+            ->first();
+    }
+
+    private function deviceId(): string
+    {
+        return (string) request()->attributes->get(IdentifyPosDevice::COOKIE);
+    }
+
+    private function usedOnOtherDevice(CashierShift $shift): bool
+    {
+        return $shift->device_id !== null && $shift->device_id !== $this->deviceId();
+    }
+
+    /**
+     * Shift yang boleh menerima transaksi dari halaman ini.
+     *
+     * @throws PosShiftException kalau shift tidak ada/ditutup, halaman milik shift lain, atau beda komputer
+     */
+    private function shiftForSale(Request $request): CashierShift
+    {
+        $shift = $this->todayShift();
+
+        if (!$shift) {
+            throw new PosShiftException('Shift hari ini belum dibuka. Muat ulang halaman untuk membuka shift.');
+        }
+        if ($shift->status !== 'open') {
+            throw new PosShiftException('Shift sudah ditutup. Transaksi tidak disimpan.');
+        }
+        // Halaman dibuka oleh akun/shift lain (ganti akun di tab lain, halaman kemarin, dsb.)
+        if ((int) $request->input('shift_id') !== (int) $shift->id) {
+            throw new PosShiftException('Halaman ini bukan milik shift yang sedang aktif. Muat ulang halaman, lalu ulangi pembayaran.');
+        }
+        if ($this->usedOnOtherDevice($shift)) {
+            throw new PosShiftException('Shift ini sedang dipakai di komputer lain. Transaksi tidak disimpan.');
+        }
+
+        return $shift;
+    }
+
+    private function shiftError(Request $request, string $message)
+    {
+        if ($request->ajax() || $request->wantsJson()) {
+            return response()->json(['status' => 'error', 'message' => $message, 'reload' => true], 409);
+        }
+
+        return redirect()->route('transaction')->with('error', $message);
+    }
+
     public function index()
     {
-        $id = auth()->user()->id;
-        $shift = CashierShift::where('user_id', $id)->whereDate('opened_at', Carbon::today())->latest()->first();
+        $shift = $this->todayShift();
 
         if ($shift) {
             if ($shift->status !== 'open') {
                 return redirect()->route('transaction.close');
             }
-            Session::put('cashier_shift_id', $shift->id);
+            if ($shift->device_id === null) {
+                CashierShift::whereKey($shift->id)->whereNull('device_id')->update(['device_id' => $this->deviceId()]);
+                $shift->refresh();
+            }
+            if ($this->usedOnOtherDevice($shift)) {
+                return view('transaction.device-locked', compact('shift'));
+            }
         } else {
             // belum ada shift hari ini → redirect untuk buka shift baru
             return redirect()->route('transaction.open-shift');
         }
-        // dd(session()->all());
         $fg = FreeGiftRule::with('wahanas')
             ->where('is_active', 1)
             ->get()
@@ -231,6 +293,12 @@ class TransactionController extends Controller
             return back()->with('error', 'Daftar order kosong.');
         }
 
+        try {
+            $shift = $this->shiftForSale($request);
+        } catch (PosShiftException $e) {
+            return $this->shiftError($request, $e->getMessage());
+        }
+
         // Paket promo harus masih berlaku saat dibayar (halaman POS bisa terbuka lama)
         if ($request->input('draft') != 'true') {
             $expired = $this->unavailablePackages($orderList);
@@ -254,7 +322,11 @@ class TransactionController extends Controller
         if (!$lock->get()) {
             // Jika lock sedang aktif (user sudah submit < 5 detik lalu)
             // Langsung tolak request
-            return back()->with('error', 'Transaksi sedang diproses. Mohon tunggu sebentar.');
+            $msg = 'Transaksi sedang diproses. Mohon tunggu sebentar.';
+            if ($request->ajax() || $request->wantsJson()) {
+                return response()->json(['status' => 'error', 'message' => $msg], 429);
+            }
+            return back()->with('error', $msg);
         }
 
         DB::beginTransaction();
@@ -268,11 +340,19 @@ class TransactionController extends Controller
                 'noncash_channel' => $request->noncash_channel ?? null,
                 'total_amount' => $request->total,
                 'user_id' => auth()->user()->id,
-                'cashier_shift_id' => session('cashier_shift_id'),
+                'cashier_shift_id' => $shift->id,
                 'paid_at' => now(),
             ];
             if ($request->input('transaction_id')) {
-                $transaction = Transaction::findOrFail($request->input('transaction_id'));
+                // Hanya pending milik kasir ini; transaksi lunas tidak boleh tertimpa
+                $transaction = Transaction::where('id', $request->input('transaction_id'))
+                    ->where('user_id', auth()->id())
+                    ->where('payment_status', 'pending')
+                    ->lockForUpdate()
+                    ->first();
+                if (!$transaction) {
+                    throw new Exception('Transaksi pending ini sudah dibayar atau dihapus. Cek Sales Revenue sebelum mengulang pembayaran.');
+                }
                 $transaction->update($dataTransaction);
 
                 // hapus detail lama
@@ -298,6 +378,10 @@ class TransactionController extends Controller
             }
 
             $this->saveFreeGifts($transaction, $orderList);
+            if ($payment_status === 'paid') {
+                // Satu paket dengan transaksinya: gagal terbit tiket = pembayaran ikut batal
+                $this->generateIssuedTickets($transaction);
+            }
             DB::commit();
             $lock->release(); // Lepaskan lock jika berhasil
 
@@ -305,9 +389,6 @@ class TransactionController extends Controller
                 // Draft: always redirect back (form submit)
                 return back()->with('success', 'Transaksi berhasil disimpan');
             } else {
-                $this->generateIssuedTickets($transaction);
-                DB::commit();
-
                 // AJAX request from POS index page → return JSON so page doesn't reload
                 if ($request->ajax() || $request->wantsJson()) {
                     return response()->json(['status' => 'ok', 'id' => $transaction->id]);
@@ -578,17 +659,10 @@ class TransactionController extends Controller
 
     public function openShift()
     {
-        $id = auth()->user()->id;
-        $shift = CashierShift::where('user_id', $id)
-            ->whereDate('opened_at', now()->toDateString())
-            ->latest()
-            ->first();
+        $shift = $this->todayShift();
 
         if ($shift) {
             if ($shift->status === 'open') {
-                // simpan id shift ke session (biar bisa dipakai di transaksi/close shift)
-                session(['cashier_shift_id' => $shift->id]);
-
                 return redirect()->route('transaction')->with('error', 'Shift anda sudah terbuat');
             }
 
@@ -597,22 +671,42 @@ class TransactionController extends Controller
         }
 
         $counter = Counter::where('is_active', 1)->get();
-        return view('transaction.open-shift', compact('counter'));
+        // counter_id => nama kasir yang sedang memakainya
+        $usedCounters = CashierShift::with('user')
+            ->where('status', 'open')
+            ->whereDate('opened_at', Carbon::today())
+            ->get()
+            ->mapWithKeys(fn($s) => [$s->counter_id => $s->user->name ?? '-']);
+
+        return view('transaction.open-shift', compact('counter', 'usedCounters'));
+    }
+
+    /** Pindahkan shift ke komputer ini, dengan PIN SPV. */
+    public function takeOver(Request $request)
+    {
+        $request->validate(['spv_code' => 'required|string']);
+
+        if (!\App\Models\User::where('spv_pin', $request->spv_code)->exists()) {
+            return redirect()->route('transaction')->with('error', 'PIN SPV salah!');
+        }
+
+        $shift = $this->todayShift();
+        if ($shift && $shift->status === 'open') {
+            $shift->update(['device_id' => $this->deviceId()]);
+        }
+
+        return redirect()->route('transaction');
     }
 
     public function closeShift()
     {
-        $shiftId = session('cashier_shift_id');
+        $shift = $this->todayShift();
 
-        if (!$shiftId) {
-            return redirect()->route('transaction.open-shift')->with('error', 'Shift anda belum terbuat, silahkan open shift untuk memulai transaksi');
+        // Belum buka, sudah tutup, atau dipakai komputer lain → halaman kasir yang mengarahkan
+        if (!$shift || $shift->status !== 'open' || $this->usedOnOtherDevice($shift)) {
+            return redirect()->route('transaction');
         }
-
-        $shift = CashierShift::find($shiftId);
-
-        if (!$shift) {
-            return redirect()->route('transaction.open-shift')->with('error', 'Shift tidak ditemukan.');
-        }
+        $shiftId = $shift->id;
 
         $transaction = Transaction::where('cashier_shift_id', $shiftId)->where('payment_status', 'paid')->get();
         $totalCash = $transaction->where('payment_type', 'cash')->sum('total_amount');
@@ -641,7 +735,29 @@ class TransactionController extends Controller
 
             $data['user_id'] = auth()->user()->id;
             $data['opened_at'] = now();
-            CashierShift::create($data);
+            $data['device_id'] = $this->deviceId();
+
+            // Lock: dua kasir yang klik bersamaan tidak boleh mendapat counter yang sama
+            $error = Cache::lock('open_shift', 10)->block(5, function () use ($data) {
+                if ($this->todayShift()) {
+                    return 'Akun ini sudah membuka shift hari ini.';
+                }
+
+                $taken = CashierShift::with('user')
+                    ->where('counter_id', $data['counter_id'])
+                    ->where('status', 'open')
+                    ->whereDate('opened_at', Carbon::today())
+                    ->first();
+                if ($taken) {
+                    return 'Counter ini sedang dipakai ' . ($taken->user->name ?? 'kasir lain') . '. Pilih counter lain.';
+                }
+
+                CashierShift::create($data);
+                return null;
+            });
+            if ($error) {
+                return redirect()->route('transaction')->with('error', $error);
+            }
             $msg = 'Cashier Shift saved successfully';
 
             return redirect()->route('transaction')->with('success', $msg);
@@ -657,8 +773,6 @@ class TransactionController extends Controller
             $rules = [
                 'cashier_shift_id' => 'required|exists:cashier_shifts,id',
                 'closing_balance' => 'required',
-                'system_balance' => 'nullable',
-                'difference' => 'nullable',
                 'notes' => 'nullable',
             ];
 
@@ -666,14 +780,23 @@ class TransactionController extends Controller
 
             $shift = CashierShift::findOrFail($data['cashier_shift_id']);
 
+            if ((int) $shift->user_id !== (int) auth()->id() || $this->usedOnOtherDevice($shift)) {
+                return $this->shiftError($request, 'Shift ini milik akun atau komputer lain, tidak bisa ditutup dari sini.');
+            }
+
             if ($shift->closed_at) {
                 $msg = 'Shift ini sudah ditutup sebelumnya.';
                 return $isAjax ? response()->json(['status' => 'error', 'message' => $msg], 422) : back()->with('error', $msg);
             }
 
             $closing_balance = (int) preg_replace('/[^\d]/', '', $request->closing_balance);
-            $system_balance = (int) preg_replace('/[^\d]/', '', $request->system_balance);
-            $difference = (int) preg_replace('/[^\d\-]/', '', $request->difference);
+            // Dihitung di server, bukan kiriman browser, supaya selisih kas selalu benar
+            $totalCash = Transaction::where('cashier_shift_id', $shift->id)
+                ->where('payment_status', 'paid')
+                ->where('payment_type', 'cash')
+                ->sum('total_amount');
+            $system_balance = (int) round($shift->opening_balance + $totalCash);
+            $difference = $closing_balance - $system_balance;
 
             $shift->closing_balance = $closing_balance;
             $shift->system_balance = $system_balance;
@@ -683,9 +806,6 @@ class TransactionController extends Controller
             $shift->closed_at = now();
             $shift->status = 'closed';
             $shift->save();
-
-            // Clear cashier session so next page load knows shift is done
-            session()->forget('cashier_shift_id');
 
             if ($isAjax) {
                 return response()->json([
@@ -704,7 +824,7 @@ class TransactionController extends Controller
 
     public function wahanaSold()
     {
-        $shiftId = session('cashier_shift_id');
+        $shiftId = $this->todayShift()?->id;
 
         $transactions = Transaction::with(['details.ticket.wahana', 'details.ticketPackage.wahanas'])
             ->where('cashier_shift_id', $shiftId)
@@ -755,7 +875,7 @@ class TransactionController extends Controller
 
     public function ticketSold()
     {
-        $shiftId = session('cashier_shift_id');
+        $shiftId = $this->todayShift()?->id;
 
         // we need all details logic
         // but simple fetch group by
@@ -804,8 +924,11 @@ class TransactionController extends Controller
 
     public function salesRevenue(Request $request)
     {
-        $shiftId = session('cashier_shift_id');
-        $shift = CashierShift::find($shiftId);
+        $shift = $this->todayShift();
+        if (!$shift) {
+            return redirect()->route('transaction');
+        }
+        $shiftId = $shift->id;
 
         // Tampilkan semua (paid + voided) lalu filter
         $query = Transaction::where('cashier_shift_id', $shiftId)->whereIn('payment_status', ['paid', 'voided']);
@@ -841,8 +964,8 @@ class TransactionController extends Controller
     }
     public function getShiftData()
     {
-        $shiftId = session('cashier_shift_id');
-        $shift = CashierShift::find($shiftId);
+        $shift = $this->todayShift();
+        $shiftId = $shift?->id;
 
         if (!$shift) {
             return response()->json(['status' => 'error', 'message' => 'Shift not found.'], 404);
@@ -882,17 +1005,8 @@ class TransactionController extends Controller
 
     public function close()
     {
-        $shiftId = session('cashier_shift_id');
-        if (!$shiftId) {
-            $shift = \App\Models\CashierShift::where('user_id', auth()->id())
-                ->orderBy('id', 'desc')
-                ->first();
-            if ($shift) {
-                $shiftId = $shift->id;
-            }
-        } else {
-            $shift = \App\Models\CashierShift::find($shiftId);
-        }
+        $shift = CashierShift::where('user_id', auth()->id())->orderBy('id', 'desc')->first();
+        $shiftId = $shift?->id;
 
         $allTx = $shift ? \App\Models\Transaction::where('cashier_shift_id', $shiftId)->where('payment_status', 'paid')->get() : collect();
 
@@ -908,8 +1022,8 @@ class TransactionController extends Controller
 
     public function reprintReceipt()
     {
-        $shiftId = session('cashier_shift_id');
-        $shift = CashierShift::find($shiftId);
+        $shift = $this->todayShift();
+        $shiftId = $shift?->id;
         $transaction = Transaction::where('cashier_shift_id', $shiftId)->where('payment_status', 'paid')->get();
         return view('transaction.reprint-receipt', compact('transaction', 'shift'));
     }
@@ -1031,6 +1145,12 @@ class TransactionController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Order list kosong.'], 422);
         }
 
+        try {
+            $shift = $this->shiftForSale($request);
+        } catch (PosShiftException $e) {
+            return $this->shiftError($request, $e->getMessage());
+        }
+
         DB::beginTransaction();
         try {
             $dataTransaction = [
@@ -1039,13 +1159,13 @@ class TransactionController extends Controller
                 'payment_type' => null,
                 'total_amount' => $request->total,
                 'user_id' => auth()->user()->id,
-                'cashier_shift_id' => session('cashier_shift_id'),
+                'cashier_shift_id' => $shift->id,
                 'paid_at' => null,
             ];
 
             // Update existing draft if transaction_id supplied
             if ($request->filled('transaction_id')) {
-                $transaction = Transaction::where('id', $request->transaction_id)->where('payment_status', 'pending')->firstOrFail();
+                $transaction = Transaction::where('id', $request->transaction_id)->where('user_id', auth()->id())->where('payment_status', 'pending')->firstOrFail();
                 $transaction->update($dataTransaction);
                 $transaction->details()->delete();
                 $transaction->freeGifts()->delete();
@@ -1080,7 +1200,7 @@ class TransactionController extends Controller
      */
     public function pendingList()
     {
-        $shiftId = session('cashier_shift_id');
+        $shiftId = $this->todayShift()?->id;
         $list = Transaction::with('details')
             ->where('payment_status', 'pending')
             ->where('user_id', auth()->id())

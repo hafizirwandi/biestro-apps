@@ -19,6 +19,7 @@ class CashierShift extends Model
         'difference',
         'notes',
         'status',
+        'device_id',
     ];
     /**
      * Relasi ke User (kasir yang buka shift)

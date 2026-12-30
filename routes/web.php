@@ -52,21 +52,7 @@ Route::get('/logout', [AuthController::class, 'logout'])->name('logout');
 
 Route::get('/', function () {
     if (Auth::check()) {
-        $user = Auth::user();
-
-        if ($user->hasRole('cashier')) {
-            return redirect('/transaction');
-        }
-
-        if ($user->hasRole('scan')) {
-            return redirect('/scan');
-        }
-
-        if ($user->hasRole('playground')) {
-            return redirect('/playground');
-        }
-
-        return redirect('/home');
+        return redirect(Auth::user()->homePath());
     }
 
     return redirect('/login')->withErrors([
@@ -262,7 +248,7 @@ Route::middleware('auth:web')->group(function () {
     });
 
     Route::prefix('transaction')
-        ->middleware('can:pos')
+        ->middleware(['can:pos', \App\Http\Middleware\IdentifyPosDevice::class])
         ->group(function () {
             Route::get('/', [TransactionController::class, 'index'])->name('transaction');
             Route::post('/store', [TransactionController::class, 'store'])->name('transaction.store');
@@ -274,6 +260,7 @@ Route::middleware('auth:web')->group(function () {
             Route::get('/get-detail/{id}', [TransactionController::class, 'getDetail'])->name('transaction.get-detail');
             Route::get('/check-free/{id}', [TransactionController::class, 'checkFree'])->name('transaction.check-free');
             Route::get('/open-shift', [TransactionController::class, 'openShift'])->name('transaction.open-shift');
+            Route::post('/take-over', [TransactionController::class, 'takeOver'])->name('transaction.take-over')->middleware('throttle:10,1');
             Route::get('/close-shift', [TransactionController::class, 'closeShift'])->name('transaction.close-shift');
             Route::get('/sales-revenue', [TransactionController::class, 'salesRevenue'])->name('transaction.sales-revenue');
             Route::get('/ticket-sold', [TransactionController::class, 'ticketSold'])->name('transaction.ticket-sold');

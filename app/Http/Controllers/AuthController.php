@@ -10,6 +10,12 @@ class AuthController extends Controller
 {
     public function loginFormAdmin()
     {
+        // Sudah login → jangan login ulang (tab kasir yang terbuka jadi kehilangan sesi).
+        // Ganti akun lewat Logout.
+        if (Auth::check()) {
+            return redirect(Auth::user()->homePath());
+        }
+
         return view('layouts.login.app');
     }
     public function auth(Request $request)
@@ -26,15 +32,9 @@ class AuthController extends Controller
             // Periksa status pengguna
             $user = Auth::user();
             if ($user->status == 1) {
-                if ($user->hasRole('cashier')) {
-                    return redirect('/transaction');
-                } elseif ($user->hasRole('scan')) {
-                    return redirect('/scan');
-                } elseif ($user->hasRole('playground')) {
-                    return redirect('/playground');
-                } else {
-                    return redirect()->intended('/home');
-                }
+                $home = $user->homePath();
+
+                return $home === '/home' ? redirect()->intended($home) : redirect($home);
             } else {
                 Auth::logout(); // Logout jika status pengguna bukan 1
                 return redirect()

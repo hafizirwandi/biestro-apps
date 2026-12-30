@@ -446,6 +446,7 @@
 
     <form action="{{ route('transaction.store') }}" method="POST" id="paymentForm">
         @csrf
+        <input type="hidden" name="shift_id" value="{{ $shift->id }}">
         <div class="modal fade" id="paymentModal" tabindex="-1">
             <div class="modal-dialog">
                 <div class="modal-content">
@@ -940,6 +941,7 @@
                         total: parseFloat(paymentTotal.value),
                         order_list: JSON.stringify(orderList),
                         free_rule: JSON.stringify(freeRule),
+                        shift_id: {{ $shift->id }},
                     };
                     if (selectedDraftTicket) payload.transaction_id = selectedDraftTicket;
 
@@ -966,6 +968,8 @@
                             showConfirmButton: false
                         });
                         refreshPendingBadge();
+                    } else if (data.reload) {
+                        await showShiftError(data.message);
                     } else {
                         Swal.fire({
                             icon: 'error',
@@ -999,6 +1003,20 @@
         renderOrderList(); // restore cart from localStorage on load
 
         // ─── Pending Modal helpers ───────────────────────────────────────────────
+
+        // Shift berganti/ditutup: halaman ini tidak boleh dipakai lagi. Keranjang tetap
+        // tersimpan di localStorage, jadi tidak hilang setelah dimuat ulang.
+        async function showShiftError(message) {
+            await Swal.fire({
+                icon: 'warning',
+                title: 'Transaksi belum disimpan',
+                text: message,
+                confirmButtonText: 'Muat Ulang Halaman',
+                allowOutsideClick: false,
+                allowEscapeKey: false
+            });
+            window.location.reload();
+        }
 
         function resetCart() {
             orderList.length = 0;
@@ -1354,9 +1372,9 @@
                 const existingDraft = form.querySelector('input[name="draft"]');
                 if (existingDraft) existingDraft.remove();
 
+                // Selalu buang ID lama, supaya pending yang batal dibayar tidak ikut transaksi berikutnya
+                form.querySelector('input[name="transaction_id"]')?.remove();
                 if (selectedDraftTicket != null) {
-                    const existingTxnId = form.querySelector('input[name="transaction_id"]');
-                    if (existingTxnId) existingTxnId.remove();
                     const inp = document.createElement('input');
                     inp.type = 'hidden';
                     inp.name = 'transaction_id';
@@ -1409,6 +1427,10 @@
 
                     if (!res.ok) {
                         const err = await res.json().catch(() => ({}));
+                        if (err.reload) {
+                            await showShiftError(err.message);
+                            return;
+                        }
                         throw new Error(err.message || 'Gagal menyimpan transaksi.');
                     }
 
@@ -1617,7 +1639,7 @@
                 if (window.PRINT_MODE === 'bridge') {
                     Swal.fire({
                         icon: 'error',
-                        title: 'Print Bridge tidak terdeteksi',
+                        title: 'Printer belum siap',
                         text: e.message,
                         customClass: {
                             confirmButton: 'btn btn-primary waves-effect waves-light'

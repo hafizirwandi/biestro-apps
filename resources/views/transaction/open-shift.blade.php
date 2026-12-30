@@ -192,8 +192,9 @@
                         <select name="counter_id" id="counter_id" class="shift-form-control" required>
                             <option value="" disabled selected>-- Pilih Counter --</option>
                             @foreach ($counter as $r)
-                                <option value="{{ $r->id }}" {{ old('counter_id') == $r->id ? 'selected' : '' }}>
-                                    {{ $r->name }}
+                                <option value="{{ $r->id }}" {{ old('counter_id') == $r->id ? 'selected' : '' }}
+                                    @disabled($usedCounters->has($r->id))>
+                                    {{ $r->name }}{{ $r->location ? ' - ' . $r->location : '' }}{{ $usedCounters->has($r->id) ? ' (dipakai ' . $usedCounters[$r->id] . ')' : '' }}
                                 </option>
                             @endforeach
                         </select>

@@ -43,6 +43,17 @@ class User extends Authenticatable
         return LogOptions::defaults()->useLogName('users')->logFillable();
     }
 
+    /** Halaman pertama setelah login. Role kasir di server client bernama "Kasir". */
+    public function homePath(): string
+    {
+        return match (true) {
+            $this->hasRole(['cashier', 'Kasir']) => '/transaction',
+            $this->hasRole('scan') => '/scan',
+            $this->hasRole('playground') => '/playground',
+            default => '/home',
+        };
+    }
+
     public function wahanas()
     {
         return $this->belongsToMany(Wahana::class, 'user_wahanas');
