@@ -28,6 +28,49 @@ function setPaperSize(size) {
     document.dispatchEvent(new CustomEvent('printerPaperSizeChanged', { detail: { size } }));
 }
 
+// ──────────────────────────────────────────────
+// Jenis printer PER PERANGKAT (localStorage), bukan per user: printer menempel
+// ke tablet/komputernya, jadi ganti kasir tidak perlu mengatur ulang.
+//   'bridge' → komputer Windows, lewat Print Bridge
+//   'rawbt'  → tablet Android, lewat aplikasi RawBT (printer Bluetooth).
+//              Web Bluetooth tidak dipakai karena butuh HTTPS.
+// ──────────────────────────────────────────────
+const PRINTER_TYPE_KEY = 'printerType';
+const RAWBT_READY_KEY = 'printerRawbtReady'; // diisi setelah tes cetak berhasil
+const RAWBT_PACKAGE = 'ru.a402d.rawbtprinter';
+const RAWBT_STORE_URL = `https://play.google.com/store/apps/details?id=${RAWBT_PACKAGE}`;
+
+function isAndroidDevice() {
+    const ua = navigator.userAgent || '';
+    // Chrome tablet dalam mode "Situs desktop" mengaku sebagai Linux biasa.
+    return /Android/i.test(ua) || (/X11; Linux/i.test(ua) && navigator.maxTouchPoints > 0);
+}
+
+function getPrinterType() {
+    try {
+        const v = localStorage.getItem(PRINTER_TYPE_KEY);
+        if (v === 'bridge' || v === 'rawbt') return v;
+    } catch (_) {}
+    return isAndroidDevice() ? 'rawbt' : 'bridge';
+}
+
+function isRawbtReady() {
+    try { return localStorage.getItem(RAWBT_READY_KEY) === '1'; } catch (_) { return false; }
+}
+
+// SweetAlert dengan gaya tombol yang sama seperti halaman kasir lainnya
+function printerDialog(options) {
+    return Swal.fire({
+        buttonsStyling: false,
+        customClass: {
+            confirmButton: 'btn btn-primary waves-effect waves-light me-2',
+            cancelButton: 'btn btn-outline-secondary',
+            denyButton: 'd-none',
+        },
+        ...options,
+    });
+}
+
 class EscPos {
     constructor(cols = PAPER_COLUMNS[getPaperSize()]) { this.buffer = []; this.cols = cols; }
     init()               { this.buffer.push(ESC, 0x40); return this; }
@@ -118,6 +161,7 @@ window.BTPrinter = {
 
     getPaperSize,
     setPaperSize,
+    getPrinterType,
 
     // ── Internal: establish GATT connection to a device ──────
     async _connectDevice(device, logFn) {
@@ -172,6 +216,8 @@ window.BTPrinter = {
     // ── Connect (manual scan — requires user gesture) ──────────
     async connect(logFn) {
         const log = logFn || (() => {});
+        // Mode bridge/RawBT tidak punya popup scan Bluetooth di browser
+        if (window.PRINT_MODE === 'bridge') return await this.connectOrReconnect(logFn);
         if (!navigator.bluetooth) {
             log('❌ Web Bluetooth tidak didukung. Gunakan Chrome/Edge.', 'error');
             return false;
@@ -230,6 +276,12 @@ window.BTPrinter = {
         const log = logFn || (() => {});
         const baseUrl = window.PRINT_BRIDGE_URL || 'http://127.0.0.1:9100';
 
+        if (getPrinterType() === 'rawbt') {
+            const ready = isRawbtReady();
+            this._setBridgeStatus(ready ? 'ok' : 'down');
+            return ready;
+        }
+
         // Gabungkan pengecekan yang berjalan bersamaan (monitor + klik cetak)
         if (this._bridgeCheckPromise) return this._bridgeCheckPromise;
 
@@ -257,6 +309,7 @@ window.BTPrinter = {
 
     // Teks status untuk tombol printer di halaman (mode bridge)
     bridgeLabel() {
+        if (getPrinterType() === 'rawbt') return isRawbtReady() ? 'Printer Bluetooth' : 'Atur Printer';
         return { ok: 'Printer Siap', checking: 'Mengecek printer...', down: 'Bridge Tidak Aktif' }[this.bridgeStatus] || 'Mengecek printer...';
     },
 
@@ -281,6 +334,8 @@ window.BTPrinter = {
 
     async _sendViaBridge(bytes, logFn) {
         const log = logFn || (() => {});
+        if (getPrinterType() === 'rawbt') return await this._sendViaRawbt(bytes);
+
         const baseUrl = window.PRINT_BRIDGE_URL || 'http://127.0.0.1:9100';
         try {
             const res = await fetch(`${baseUrl}/print`, {
@@ -308,10 +363,161 @@ window.BTPrinter = {
         }
     },
 
+    // ── RawBT (tablet Android) ───────────────────────────────────
+    // Byte ESC/POS dititipkan ke aplikasi RawBT lewat intent Android. Browser
+    // tidak menerima balasan apa pun, jadi yang bisa dideteksi hanya apakah
+    // aplikasinya terbuka. Kalau tidak terdeteksi, kasir yang ditanya.
+    async _sendViaRawbt(bytes) {
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 8192) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        }
+        const opened = await this._openRawbt(
+            `intent:base64,${btoa(bin)}#Intent;scheme=rawbt;package=${RAWBT_PACKAGE};end;`
+        );
+        if (opened) return true;
+
+        const answer = await printerDialog({
+            icon: 'question',
+            title: 'Apakah kertasnya keluar?',
+            text: 'Aplikasi RawBT tidak terdeteksi terbuka.',
+            showCancelButton: true,
+            confirmButtonText: 'Ya, keluar',
+            cancelButtonText: 'Tidak keluar',
+            allowOutsideClick: false,
+        });
+        if (answer.isConfirmed) return true;
+        throw new Error('Belum tercetak. Pastikan printer menyala dan RawBT terpasang, lalu coba lagi.');
+    },
+
+    // true jika halaman sempat kehilangan fokus (RawBT terbuka). Menunggu sampai
+    // halaman aktif lagi, supaya submit/navigasi berikutnya tidak membatalkannya.
+    _openRawbt(url) {
+        return new Promise(resolve => {
+            const active = () => document.visibilityState === 'visible' && document.hasFocus();
+            let opened = false;
+            const onLeave = () => { opened = true; };
+            const onVisibility = () => { if (document.visibilityState === 'hidden') opened = true; };
+            window.addEventListener('blur', onLeave);
+            document.addEventListener('visibilitychange', onVisibility);
+
+            const startedAt = Date.now();
+            const timer = setInterval(() => {
+                const elapsed = Date.now() - startedAt;
+                if (opened ? (active() || elapsed > 8000) : elapsed > 2500) {
+                    clearInterval(timer);
+                    window.removeEventListener('blur', onLeave);
+                    document.removeEventListener('visibilitychange', onVisibility);
+                    resolve(opened);
+                }
+            }, 200);
+
+            this._launch(url);
+        });
+    },
+
+    _launch(url) { window.location.href = url; },
+
+    buildTestPage() {
+        const esc = new EscPos().init().lf();
+        esc.align(1).bold(true).textLine('TES PRINTER').bold(false);
+        esc.textLine(`Kertas ${getPaperSize()} mm`).dashedLine();
+        esc.textLine('Garis di atas harus pas satu baris').lf();
+        esc.qr('TES-PRINTER');
+        esc.lf(4).cut();
+        return esc.getBytes();
+    },
+
+    // ── Dialog Pengaturan Printer ────────────────────────────────
+    // Return true jika printer perangkat ini siap dipakai.
+    async openSetup() {
+        const android = getPrinterType() === 'rawbt';
+        const size = getPaperSize();
+        const radio = (name, value, label, checked) => `
+            <label class="d-flex align-items-center gap-2 border rounded p-2 mb-2" style="cursor:pointer">
+                <input type="radio" class="form-check-input m-0" name="${name}" value="${value}" ${checked ? 'checked' : ''}>
+                <span>${label}</span>
+            </label>`;
+
+        const result = await printerDialog({
+            title: 'Pengaturan Printer',
+            html: `<div class="text-start" style="font-size:14px">
+                <p class="mb-3">Berlaku untuk perangkat ini saja, siapa pun kasirnya.</p>
+                <div class="fw-bold mb-1">Perangkat</div>
+                ${radio('psType', 'rawbt', 'Tablet Android, printer Bluetooth', android)}
+                ${radio('psType', 'bridge', 'Komputer Windows, Print Bridge', !android)}
+                <div class="fw-bold mb-1 mt-3">Ukuran kertas</div>
+                <div class="d-flex gap-2">
+                    ${radio('psSize', '58', '58 mm', size === '58')}
+                    ${radio('psSize', '80', '80 mm', size === '80')}
+                </div>
+                <div id="psRawbtHelp" class="mt-2" style="${android ? '' : 'display:none'}">
+                    <div class="fw-bold mb-1">Persiapan tablet, cukup sekali</div>
+                    <ol class="ps-3 mb-0">
+                        <li>Nyalakan printer, lalu sandingkan di Pengaturan Android &gt; Bluetooth.</li>
+                        <li><a href="${RAWBT_STORE_URL}" target="_blank" rel="noopener">Pasang aplikasi RawBT</a>.</li>
+                        <li>Buka RawBT, pilih koneksi Bluetooth dan printer tadi.</li>
+                        <li>Kembali ke sini, ketuk <b>Tes Cetak</b>.</li>
+                    </ol>
+                </div>
+            </div>`,
+            showCancelButton: true,
+            confirmButtonText: 'Tes Cetak',
+            cancelButtonText: 'Tutup',
+            didOpen: (el) => {
+                el.querySelectorAll('input[name="psType"]').forEach(i => i.addEventListener('change', () => {
+                    el.querySelector('#psRawbtHelp').style.display = i.value === 'rawbt' ? '' : 'none';
+                }));
+            },
+            preConfirm: () => ({
+                type: document.querySelector('input[name="psType"]:checked').value,
+                size: document.querySelector('input[name="psSize"]:checked').value,
+            }),
+        });
+        if (!result.isConfirmed) return getPrinterType() === 'rawbt' ? isRawbtReady() : this.bridgeStatus === 'ok';
+
+        setPaperSize(result.value.size);
+        localStorage.setItem(PRINTER_TYPE_KEY, result.value.type);
+        localStorage.removeItem(RAWBT_READY_KEY);
+
+        try {
+            await this._sendViaBridge(this.buildTestPage());
+        } catch (e) {
+            this._setBridgeStatus('down');
+            await printerDialog({ icon: 'error', title: 'Tes cetak gagal', text: e.message });
+            return false;
+        }
+        if (result.value.type === 'bridge') {
+            await Swal.fire({ icon: 'success', title: 'Printer siap', timer: 1200, showConfirmButton: false });
+            return true;
+        }
+
+        const ok = await printerDialog({
+            icon: 'question',
+            title: 'Apakah kertas tesnya keluar?',
+            showCancelButton: true,
+            confirmButtonText: 'Ya, keluar',
+            cancelButtonText: 'Tidak',
+            allowOutsideClick: false,
+        });
+        if (ok.isConfirmed) localStorage.setItem(RAWBT_READY_KEY, '1');
+        this._setBridgeStatus(ok.isConfirmed ? 'ok' : 'down');
+        return ok.isConfirmed;
+    },
+
     // ── Smart connect: silent if paired, popup ONLY if no device known ──
     // Call this before every print action.
     async connectOrReconnect(logFn) {
         const log = logFn || (() => {});
+
+        if (window.PRINT_MODE === 'bridge' && getPrinterType() === 'rawbt') {
+            // Belum pernah diatur di tablet ini → langsung buka panduannya
+            if (isRawbtReady() || await this.openSetup()) {
+                this._setBridgeStatus('ok');
+                return true;
+            }
+            throw new Error('Printer di perangkat ini belum diatur. Buka menu titik tiga > Pengaturan Printer.');
+        }
 
         if (window.PRINT_MODE === 'bridge') {
             // Baru saja terverifikasi oleh monitor → langsung cetak tanpa cek ulang
@@ -502,6 +708,9 @@ window.BTPrinter = {
     // only the transport is batched, not the physical output.
     async printTicketsBatchViaBridge(ticketsData, logFn, maxAttempts = 2) {
         const log = logFn || (() => {});
+        // Tanpa ulang otomatis di RawBT: Android menolak membuka aplikasi tanpa
+        // sentuhan baru, dan tiket bisa tercetak dobel.
+        if (getPrinterType() === 'rawbt') maxAttempts = 1;
         const parts = ticketsData.map(t => this.buildTicket(t));
         const totalLen = parts.reduce((sum, p) => sum + p.length, 0);
         const combined = new Uint8Array(totalLen);

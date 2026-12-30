@@ -339,6 +339,10 @@
                     <button type="button" data-size="58">58 mm</button>
                     <button type="button" data-size="80">80 mm</button>
                 </div>
+                <button class="pdm-btn" type="button"
+                    onclick="document.getElementById('posDotsMenu').classList.remove('show'); window.BTPrinter?.openSetup();">
+                    <i class="ti ti-printer text-info"></i> Pengaturan Printer
+                </button>
 
                 <div class="pdm-divider"></div>
 
@@ -414,6 +418,7 @@
                 }
             });
             renderPaperSize();
+            document.addEventListener('printerPaperSizeChanged', renderPaperSize);
         }
     })();
 </script>

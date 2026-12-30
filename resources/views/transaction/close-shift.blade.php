@@ -232,6 +232,15 @@
             } catch (e) {
                 btn.disabled = false;
                 label.textContent = 'Connect Printer';
+                if (window.PRINT_MODE === 'bridge') {
+                    updateConnectBtn();
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'Printer belum siap',
+                        text: e.message
+                    });
+                    return;
+                }
                 const result = await Swal.fire({
                     icon: 'warning',
                     title: 'Gagal reconnect',

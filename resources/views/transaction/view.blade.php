@@ -342,7 +342,7 @@
                 if (window.PRINT_MODE === 'bridge') {
                     Swal.fire({
                         icon: 'error',
-                        title: 'Print Bridge tidak terdeteksi',
+                        title: 'Printer belum siap',
                         text: e.message
                     });
                     return;
