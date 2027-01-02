@@ -21,3 +21,4 @@ yarn-error.log
 # macOS
 .DS_Store
 ._*
+/storage/backups/

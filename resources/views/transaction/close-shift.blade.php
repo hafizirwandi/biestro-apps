@@ -316,8 +316,14 @@
                 readOnly: true
             });
 
+            // Baca angka dari yang TAMPIL di kolom, bukan closingAN.getNumber(): dengan
+            // keyboard layar Android, nilai internal AutoNumeric tertinggal satu digit
+            // saat event input, sehingga 20.750.000 dihitung sebagai 2.075.000.
+            const readClosing = () =>
+                parseInt(document.getElementById('cs_closing_balance').value.replace(/\D/g, ''), 10) || 0;
+
             document.getElementById('cs_closing_balance').addEventListener('input', function() {
-                const closing = closingAN.getNumber() || 0;
+                const closing = readClosing();
                 const sys = _systemBalance;
                 const diff = closing - sys;
 
@@ -340,11 +346,7 @@
             document.getElementById('btnDoCloseShift').addEventListener('click', async function(e) {
                 e.preventDefault();
 
-                const closingEl = document.getElementById('cs_closing_balance');
-                let closingVal = 0;
-                if (closingAN) {
-                    closingVal = closingAN.getNumber() || 0;
-                }
+                const closingVal = readClosing();
 
                 if (!closingVal || closingVal <= 0) {
                     Swal.fire({
@@ -392,9 +394,16 @@
                     }
                 }
 
+                const selisih = closingVal - _systemBalance;
                 const confirmed = await Swal.fire({
-                    title: 'Tutup Shift?',
-                    text: 'Pastikan uang direkap dengan benar. Shift ini akan permanen ditutup.',
+                    title: selisih === 0 ? 'Tutup Shift?' : 'Ada selisih. Tetap tutup shift?',
+                    html: `<table class="table table-sm text-start mb-3">
+                            <tr><td>Uang di laci</td><td class="text-end fw-bold">${formatRupiahJs(closingVal)}</td></tr>
+                            <tr><td>Saldo sistem</td><td class="text-end">${formatRupiahJs(_systemBalance)}</td></tr>
+                            <tr class="${selisih === 0 ? 'text-success' : 'text-danger'} fw-bold">
+                                <td>${selisih === 0 ? 'Selisih' : (selisih > 0 ? 'Lebih' : 'Kurang')}</td>
+                                <td class="text-end">${formatRupiahJs(Math.abs(selisih))}</td></tr>
+                        </table>Shift yang sudah ditutup tidak bisa diubah lagi.`,
                     icon: 'warning',
                     showCancelButton: true,
                     confirmButtonText: 'Ya, Tutup',
